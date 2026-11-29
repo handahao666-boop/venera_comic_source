@@ -1,3 +1,6 @@
+// 1.2.2：修复 s1/s2 图片线路跳转后加载失败的问题。
+// 《一人之下》6 章回放及简繁真网读图通过，核对了图片顺序和 CDN 设置。
+// 本次未在 Venera 客户端界面重新导入测试。
 const baoziStandardReadPages = async function baoziStandardReadPages(startUrl, expected, loadPage, formatImage, initialBody) {
   const seenPages = new Set(), seenImages = new Set(), images = [];
   let current = startUrl, body = initialBody, page = 1, total = null, identity = null;
@@ -68,7 +71,7 @@ class Baozi extends ComicSource {
   // 唯一标识符
   key = "baozi";
 
-  version = "1.2.1";
+  version = "1.2.2";
 
   // 阅读入口与图片使用完整 UA；简写 Mozilla/5.0 会使 App 阅读入口返回验证页。
   userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
@@ -590,10 +593,17 @@ class Baozi extends ComicSource {
       return baoziStandardReadPages(start, { section, chapter }, load, url => {
         const parts = url.match(/^(https:\/\/)([^/]+)(\/.*)$/i);
         if (!parts) throw new Error("包子：图片地址异常。");
-        const domain = this.loadSetting("cdn_domains") || parts[2];
+        // Signed or parameterized URLs must be sent as supplied by the reader.
+        if (/[?#]/.test(url)) return url;
+        const path = parts[3].replace(/^\/w\d+(?=\/)/, "");
+        const rotatingCdn = /^s[12]\.(?:baozicdn\.com|bzcdn\.net)$/i.test(parts[2]);
+        // These aliases can redirect to an unreachable node. Use the site's
+        // existing direct image CDN for their unsigned comic image paths.
+        const defaultDomain = rotatingCdn && path.startsWith("/scomic/") ? "as.baozimh.com" : parts[2];
+        const domain = this.loadSetting("cdn_domains") || defaultDomain;
         const setting = this.loadSetting("image_quality");
         const quality = setting == null ? this.settings.image_quality.default : setting;
-        return parts[1] + domain + quality + parts[3].replace(/^\/w\d+(?=\/)/, "");
+        return parts[1] + domain + quality + path;
       }, first);
     },
     onImageLoad: url => ({ url, headers: { "User-Agent": this.userAgent, Referer: this.baseUrl + "/", Accept: "image/avif,image/webp,image/*,*/*;q=0.8" } }),
