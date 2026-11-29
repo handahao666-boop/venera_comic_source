@@ -33,7 +33,7 @@ https://raw.githubusercontent.com/handahao666-boop/venera_comic_source/main/inde
 
 已安装的源可在「漫画源」页检查更新。Venera 从当前仓库索引按 `key` 比较版本，发现新版后可通过源的 `url` 下载。此前导入过离线测试版的用户需要重新导入仓库版一次，具体步骤见 [Mihon 转换源发布记录](docs/Mihon转Venera漫画源发布记录_2026-11-12.md)。
 
-拷贝漫画 v1.6.6 的更新地址仍可能指向上游仓库。若检测到 v1.6.7 后下载的版本不符，可在 Venera 的漫画源编辑页将脚本的 `url` 改为本仓库的拷贝漫画直链，重载后点击该源的更新按钮。此前安装过 v1.6.12 测试版的用户可用同一更新按钮切换到正式版。 [拷贝漫画更新直链](https://raw.githubusercontent.com/handahao666-boop/venera_comic_source/main/copy_manga.js)
+拷贝漫画旧版如果指向上游仓库，可在 Venera 的漫画源编辑页将脚本的 `url` 改为本仓库直链，重载后检查更新，也可用直链重新导入仓库版。已指向本仓库的版本可直接检查更新。 [拷贝漫画更新直链](https://raw.githubusercontent.com/handahao666-boop/venera_comic_source/main/copy_manga.js)
 
 ## 漫画源来源
 
@@ -54,7 +54,7 @@ https://raw.githubusercontent.com/handahao666-boop/venera_comic_source/main/inde
 | ccc.js | CCC追漫台 | ccc | v1.0.1 |
 | comick.js | comick | comick | v1.2.0 |
 | comic_walker.js | カドコミ | comic_walker | v1.0.1 |
-| copy_manga.js | 拷贝漫画 | copy_manga | v1.6.13 |
+| copy_manga.js | 拷贝漫画 | copy_manga | v1.7.2 |
 | dm5.js | 动漫屋 | dm5 | v7.0.3 |
 | dongmanmanhua.js | 咚漫 | dongmanmanhua | v1.0.6 |
 | dongman_la_fixed_v101.js | 动漫啦 | dongman_la | v1.0.5 |
@@ -146,6 +146,7 @@ CxC 支持漫画与在线文字小说；文件版小说提供官网入口。首�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-11-29 | 拷贝漫画 v1.7.2。发布用户提供的 v1.6.6 实现，更新地址切换至本仓库。更新步骤及回归范围见[发布记录](docs/拷贝漫画1.7.2发布记录_2026-11-29.md)。 |
 | 2026-11-29 | 包子漫画 v1.2.2。修复《一人之下》等章节的默认图片线路连接失败，受影响的图片改用 `as.baozimh.com`。更新步骤和回归范围见[更新记录](docs/包子漫画图片线路修复_2026-11-29.md)。 |
 | 2026-11-27 | 拷贝漫画 v1.6.13。默认访问入口改为 App 接口，基础 API 地址使用 `api.copy2000.online`，保留官网网页入口供手动切换。更新方式及回归范围见[发布记录](docs/拷贝漫画App默认入口_2026-11-27.md)。 |
 | 2026-11-27 | 爱看漫 v3.0.1。发布用户修复版，适配新版首页卡片和详情目录，章节图片分页支持最多四个并发请求，接入本仓库更新直链。[更新与验证记录](docs/爱看漫改版适配_2026-11-27.md) |
