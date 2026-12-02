@@ -1,5 +1,8 @@
 /** @type {import('./_venera_.js')} */
 
+// 1.2.7：解决了漫画图片排序错乱的问题。
+// 回归覆盖 26 页乱序样本、4 个历史章节及目录和列表。原站 HTTPS 握手失败，Venera 实机翻页待验证。
+
 /**
  * 嗶哩漫畫 (www.bilimanga.net)
  *
@@ -63,7 +66,7 @@ const IMG_PROXY_TEMPLATE = "";
 class BiliManga extends ComicSource {
   name = "嗶哩漫畫";
   key = "bilimanga";
-  version = "1.2.3";
+  version = "1.2.7";
   minAppVersion = "1.6.0";
   searchQueue = Promise.resolve();
   searchHttpClient = "";
@@ -755,6 +758,100 @@ class BiliManga extends ComicSource {
     }
   }
 
+  parseCatalog(html, comicId) {
+    const doc = new HtmlDocument(html);
+    try {
+      const catalog = doc.getElementById("volumes") || doc.getElementById("catelogX") || doc;
+      const chapters = new Map();
+      const titleCounts = new Map();
+      for (const link of catalog.querySelectorAll('li.chapter-li a[href*="/read/"]')) {
+        const href = link.attributes.href || "";
+        const match = href.match(/^(?:(?:https:)?\/\/(?:www\.)?bilimanga\.net)?\/read\/(\d+)\/(\d+)\.html(?:[?#].*)?$/i);
+        const title = link.text.trim();
+        if (!match || match[1] !== String(comicId) || !title || chapters.has(match[2])) continue;
+        chapters.set(match[2], { title, link });
+        titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+      }
+
+      // Retain the website's order for volumes, installments and extras.
+      // Keep the original chapter IDs so saved reading positions still resolve.
+      return new Map(Array.from(chapters, ([id, { title, link }]) => {
+        if (titleCounts.get(title) === 1) return [id, title];
+        for (let node = link.parent; node; node = node.parent) {
+          if (!node.classNames.includes("catalog-volume")) continue;
+          const volume = node.querySelector(".chapter-bar h3")?.text.trim();
+          if (volume) return [id, volume + " · " + title];
+          break;
+        }
+        return [id, title];
+      }));
+    } finally {
+      doc.dispose();
+    }
+  }
+
+  parseChapterImages(html, comicId, epId) {
+    const doc = new HtmlDocument(html);
+    try {
+      const content = doc.getElementById("acontentz");
+      if (!content) return [];
+      const readerImages = content.querySelectorAll("img.imagecontent");
+      const nodes = readerImages.length ? readerImages : content.querySelectorAll("img");
+      const images = [];
+      const seen = new Set();
+      for (const image of nodes) {
+        const attributes = image.attributes;
+        for (const value of [attributes["data-src"], attributes.src]) {
+          const src = String(value || "").trim().replace(/^\/\//, "https://");
+          const host = /^https?:\/\/(?:[a-z0-9-]+\.)*motiezw\.com\//i.exec(src);
+          if (!host) continue;
+          const file = src.slice(host[0].length).match(/^(\d+)\/(\d+)\/(\d+)\/(\d+)\.avif(?:[?#].*)?$/i);
+          if (file && (file[2] !== String(comicId) || file[3] !== String(epId))) continue;
+          if (!seen.has(src)) {
+            seen.add(src);
+            images.push({src, series: file?.[1], index: file ? Number(file[4]) : null});
+          }
+          break;
+        }
+      }
+
+      const urls = images.map(image => image.src);
+      const fixedPages = 5;
+      if (urls.length <= fixedPages + 1 || !readerImages.length) return urls;
+
+      const first = images[0];
+      const alreadyOrdered = first.series !== undefined && Number.isSafeInteger(first.index) &&
+        images.every((image, i) => image.series === first.series && image.index === first.index + i);
+      if (alreadyOrdered) return urls; // Older reader responses can already be in reading order.
+
+      const params = doc.querySelectorAll("script:not([src])")
+        .map(script => script.text.match(/\bReadParams\s*=\s*\{([^}]+)\}/)?.[1])
+        .find(Boolean);
+      const chapter = params?.match(/\bchapterid\s*:\s*['"](\d+)['"]/)?.[1];
+      const seed = Number(chapter);
+      if (chapter !== String(epId) || !Number.isSafeInteger(seed)) return urls;
+
+      // 还原站点阅读顺序：前 5 张固定，其余按站点算法洗牌。
+      // 站点真实算法在混淆过的 chapterlog.js 里：种子 = chapterid * 689 + 149，
+      // 之后是 Fisher-Yates（乘数 9302、加数 49397、模 233280）。
+      // 旧版本误用了 ((seed % 233280) * 533 + 373) % 233280，种子算错，导致第 6 张起顺序全乱。
+      const order = urls.slice(fixedPages).map((_, index) => index);
+      let state = seed * 689 + 149;
+      for (let i = order.length - 1; i > 0; i--) {
+        state = (state * 9302 + 49397) % 233280;
+        const j = Math.floor(state * (i + 1) / 233280);
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      const result = urls.slice();
+      for (const [domIndex, readerIndex] of order.entries()) {
+        result[fixedPages + readerIndex] = urls[fixedPages + domIndex];
+      }
+      return result;
+    } finally {
+      doc.dispose();
+    }
+  }
+
   // 单本漫画
   comic = {
     loadInfo: async (id) => {
@@ -790,21 +887,11 @@ class BiliManga extends ComicSource {
       doc.dispose();
 
       // 章節目錄
-      let chapters = new Map();
       let catalog = await this.fetchBody(
         "catalog",
         this.baseUrl + "/read/" + id + "/catalog"
       );
-      let cdoc = new HtmlDocument(catalog);
-      for (let a of cdoc.querySelectorAll('li.chapter-li a[href*="/read/"]')) {
-        let href = a.attributes["href"] || "";
-        let m = href.match(/\/read\/(\d+)\/(\d+)\.html/);
-        if (!m || m[1] !== String(id)) continue;
-        let chTitle = a.text ? a.text.trim() : "";
-        if (!chTitle) continue;
-        chapters.set(m[2], chTitle);
-      }
-      cdoc.dispose();
+      const chapters = this.parseCatalog(catalog, id);
 
       if (chapters.size === 0) throw "未解析到章節列表";
 
@@ -826,17 +913,7 @@ class BiliManga extends ComicSource {
         "ep",
         this.baseUrl + "/read/" + comicId + "/" + epId + ".html"
       );
-      let doc = new HtmlDocument(body);
-      let images = [];
-      let content = doc.querySelector("#acontentz") || doc;
-      for (let img of content.querySelectorAll("img")) {
-        let src =
-          img.attributes["data-src"] || img.attributes["src"] || "";
-        if (!src) continue;
-        if (src.indexOf("motiezw.com") === -1) continue;
-        if (images.indexOf(src) === -1) images.push(src);
-      }
-      doc.dispose();
+      const images = this.parseChapterImages(body, comicId, epId);
       if (images.length === 0) {
         throw "未解析到圖片（可能需要移動端環境，或章節為 VIP）";
       }
@@ -854,7 +931,7 @@ class BiliManga extends ComicSource {
       let busted = [];
       for (let src of images) {
         busted.push(
-          src + (src.indexOf("?") === -1 ? "?" : "&") + CACHE_BUST
+          src.replace(/^[^#]+/, url => url + (url.includes("?") ? "&" : "?") + CACHE_BUST)
         );
       }
       return { images: busted };
