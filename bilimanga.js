@@ -1,7 +1,7 @@
 /** @type {import('./_venera_.js')} */
 
-// 1.2.7：解决了漫画图片排序错乱的问题。
-// 回归覆盖 26 页乱序样本、4 个历史章节及目录和列表。原站 HTTPS 握手失败，Venera 实机翻页待验证。
+// 1.2.9 跟随阅读页实际引用的排序脚本，兼容原站更换脚本文件名后的章节。
+// 原站 5 章共 134 页与网页脚本排出的可见顺序一致，抽查 17 张图片。Venera 客户端实机翻页待验证。
 
 /**
  * 嗶哩漫畫 (www.bilimanga.net)
@@ -66,7 +66,7 @@ const IMG_PROXY_TEMPLATE = "";
 class BiliManga extends ComicSource {
   name = "嗶哩漫畫";
   key = "bilimanga";
-  version = "1.2.7";
+  version = "1.2.9";
   minAppVersion = "1.6.0";
   searchQueue = Promise.resolve();
   searchHttpClient = "";
@@ -228,6 +228,7 @@ class BiliManga extends ComicSource {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const headers = Object.assign({}, this.pageHeaders(), {"Referer": this.baseUrl + "/"});
+        if (label === "ep") headers["cache-time"] = "no";
         const res = await Network.get(url, headers);
         if (res.status !== 200) {
           if (![403, 408, 429, 500, 502, 503, 504].includes(res.status)) throw {permanent: true, message: "HTTP " + res.status};
@@ -790,8 +791,112 @@ class BiliManga extends ComicSource {
     }
   }
 
-  parseChapterImages(html, comicId, epId) {
+  // 仅对规则中的十进制、十六进制整数做加减乘运算，不运行网页脚本。
+  ruleInteger(expression) {
+    const text = expression.replace(/^\(([^()]+)\)$/, "$1");
+    const parts = text.match(/0x[\da-f]+|\d+|[-+*]/gi);
+    if (!parts || parts.join("") !== text || parts.length > 80) return NaN;
+    let sum = 0, term = 1, i = 0;
+    while (i < parts.length) {
+      const sign = parts[i] === "-" ? -1 : 1;
+      if (sign === -1) i++;
+      const value = Number(parts[i++]);
+      term *= sign * value;
+      if (!Number.isSafeInteger(term)) return NaN;
+      if (i === parts.length) break;
+      const op = parts[i++];
+      if (i === parts.length || !["+", "-", "*"].includes(op)) return NaN;
+      if (op === "*") continue;
+      sum += term;
+      if (!Number.isSafeInteger(sum)) return NaN;
+      term = op === "-" ? -1 : 1;
+    }
+    return sum + term;
+  }
+
+  parseReaderRule(script) {
+    if (typeof script !== "string" || script.length > 131072) return null;
+    const start = script.indexOf("/* JIEQI_READER_RULES_BEGIN */");
+    const end = script.indexOf("/* JIEQI_READER_RULES_END */");
+    if (start < 0 || end <= start) return null;
+    const code = script.slice(start, end).replace(/\s+/g, "");
+    // 识别固定页数、章节种子、倒序循环和交换操作。混淆后的变量名可以变化。
+    const init = /=([^,;=]{1,160}),[\w$]+=\[\],([\w$]+)=Number\([\w$]+\)\*\(([^()]+)\)\+\(([^()]+)\),([\w$]+)=\2;for\(/.exec(code);
+    if (!init) return null;
+    const loops = code.slice(init.index + init[0].length);
+    const loop = /;for\([^;{}]*;[^;{}]*;([\w$]+)--\)\{([\w$]+)=\(\2\*\(([^()]+)\)\+\(([^()]+)\)\)%\(([^()]+)\);/.exec(loops);
+    if (!loop || loop[2] !== init[5]) return null;
+    const body = loops.slice(loop.index + loop[0].length);
+    const swap = /^(?:var|let|const)([\w$]+)=Math(?:\.floor|\[[\w$]+\(-?(?:0x[\da-fA-F]+|\d+)\)\])\(([\w$]+)\/\(([^()]+)\)\*\(([\w$]+)\+\(([^()]+)\)\)\),/.exec(body);
+    if (!swap || swap[2] !== loop[2] || swap[4] !== loop[1]) return null;
+    const pair = /^([\w$]+)=([\w$]+)\[([\w$]+)\];\2\[\3\]=\2\[([\w$]+)\][,;]\2\[\4\]=\1;?\}/.exec(body.slice(swap[0].length));
+    if (!pair || pair[3] !== loop[1] || pair[4] !== swap[1]) return null;
+    const values = [init[1], init[3], init[4], loop[3], loop[4], loop[5], swap[3], swap[5]]
+      .map(value => this.ruleInteger(value));
+    if (!values.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+    const [fixed, factor, offset, multiplier, increment, modulus, divisor, step] = values;
+    if (!modulus || modulus !== divisor || step !== 1 || !Number.isSafeInteger(multiplier * modulus + increment)) return null;
+    return { fixed, factor, offset, multiplier, increment, modulus };
+  }
+
+  readerScriptPath(doc) {
+    // 原站把排序逻辑放在 json2.js 后面的同站脚本，文件名会变。
+    // 老页面使用 chapterlog.js。只允许静态目录中的单个 JS 文件。
+    const sources = doc.querySelectorAll("script[src]").map(node => (node.attributes.src || "").trim());
+    const json = sources.findIndex(src => /\/scripts\/json2\.js(?:\?|$)/.test(src));
+    const mobile = /\/themes\/mobile\/js\/[^/?#]+\.js(?:\?|$)/;
+    const afterJson = json >= 0 && sources.slice(json + 1).find(src => mobile.test(src));
+    const src = afterJson || sources.find(url => /\/themes\/mobile\/js\/chapterlog\.js(?:\?|$)/.test(url));
+    if (!src) {
+      if (json >= 0) throw new Error("未找到原站图片排序脚本，请重新加载章节");
+      return null;
+    }
+    const match = src.match(/^(?:(?:https:)?\/\/www\.bilimanga\.net)?(\/themes\/mobile\/js\/[\w-]{1,80}\.js(?:\?v=[\w.-]{1,128})?)$/);
+    if (!match) throw new Error("原站章节排序脚本地址异常，请打开原网页核对");
+    return match[1];
+  }
+
+  async readerRule(path, referer) {
+    // 已核对的版本按完整版本号匹配。参考 erosTeam/koma-sources 2578c392 的原站规则记录。
+    const version = path.match(/\/chapterlog\.js\?v=([\w.-]+)$/)?.[1];
+    const seed = version === "ab-4f0c72ac850f7efe436249ae" ? [689, 149] :
+      version === "ab-6b570ad359b9c376121121b8" ? [281, 309] : null;
+    if (seed) return { fixed: 5, factor: seed[0], offset: seed[1], multiplier: 9302, increment: 49397, modulus: 233280 };
+
+    // 以完整路径区分规则，换名后立即重取。同名文件也定时刷新。
+    const cached = this.lastReaderRule;
+    if (cached?.path === path && Date.now() < cached.expires) return cached.rule;
+    const res = await Network.get(this.baseUrl + path, {
+      ...this.pageHeaders(), Referer: referer, Accept: "*/*", "cache-time": "no",
+    });
+    if (res.status !== 200) throw new Error("读取章节排序规则失败，HTTP " + res.status + "，请重试");
+    const rule = this.parseReaderRule(res.body);
+    if (!rule) throw new Error("无法确认原站图片顺序，请重试或打开原网页查看");
+    this.lastReaderRule = { path, rule, expires: Date.now() + 5 * 60 * 1000 };
+    return rule;
+  }
+
+  restoreReaderOrder(urls, chapter, rule) {
+    const { fixed, factor, offset, multiplier, increment, modulus } = rule;
+    if (urls.length <= fixed + 1) return urls;
+    const order = urls.slice(fixed).map((_, index) => index);
+    let state = chapter * factor + offset;
+    if (!Number.isSafeInteger(state)) throw new Error("原站章节排序参数超出范围");
+    for (let i = order.length - 1; i > 0; i--) {
+      const next = state * multiplier + increment;
+      if (!Number.isSafeInteger(next)) throw new Error("原站图片排序参数超出范围");
+      state = next % modulus;
+      const j = Math.floor(state / modulus * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    const result = urls.slice();
+    order.forEach((page, slot) => { result[fixed + page] = urls[fixed + slot]; });
+    return result;
+  }
+
+  async parseChapterImages(html, comicId, epId) {
     const doc = new HtmlDocument(html);
+    let urls, path, chapter;
     try {
       const content = doc.getElementById("acontentz");
       if (!content) return [];
@@ -799,57 +904,54 @@ class BiliManga extends ComicSource {
       const nodes = readerImages.length ? readerImages : content.querySelectorAll("img");
       const images = [];
       const seen = new Set();
+      let missingPage = false;
       for (const image of nodes) {
         const attributes = image.attributes;
+        let recognized = false;
         for (const value of [attributes["data-src"], attributes.src]) {
           const src = String(value || "").trim().replace(/^\/\//, "https://");
           const host = /^https?:\/\/(?:[a-z0-9-]+\.)*motiezw\.com\//i.exec(src);
           if (!host) continue;
-          const file = src.slice(host[0].length).match(/^(\d+)\/(\d+)\/(\d+)\/(\d+)\.avif(?:[?#].*)?$/i);
+          recognized = true;
+          const file = src.slice(host[0].length).match(/^(\d+)\/(\d+)\/(\d+)\/(\d+)\.(?:avif|jpe?g|webp|png)(?:[?#].*)?$/i);
           if (file && (file[2] !== String(comicId) || file[3] !== String(epId))) continue;
-          if (!seen.has(src)) {
+          // 原站按正文节点数排页。重复使用一张图片的两页也各占一个位置。
+          if (readerImages.length || !seen.has(src)) {
             seen.add(src);
             images.push({src, series: file?.[1], index: file ? Number(file[4]) : null});
           }
           break;
         }
+        if (!recognized && readerImages.length) missingPage = true;
       }
 
-      const urls = images.map(image => image.src);
-      const fixedPages = 5;
-      if (urls.length <= fixedPages + 1 || !readerImages.length) return urls;
-
-      const first = images[0];
-      const alreadyOrdered = first.series !== undefined && Number.isSafeInteger(first.index) &&
-        images.every((image, i) => image.series === first.series && image.index === first.index + i);
-      if (alreadyOrdered) return urls; // Older reader responses can already be in reading order.
+      urls = images.map(image => image.src);
+      if (!urls.length || !readerImages.length) return urls;
+      path = this.readerScriptPath(doc);
+      if (!path) return urls;
+      if (missingPage) throw new Error("章节图片地址不完整，无法确认页序，请重新加载");
+      if (urls.length === 1) return urls;
+      // 旧网页引用无版本脚本，整章编号已经连续递增时保留原顺序。
+      const legacy = path === "/themes/mobile/js/chapterlog.js";
+      if (legacy) {
+        const first = images[0];
+        if (urls.length <= 6 || (Number.isSafeInteger(first.index) &&
+          images.every((image, i) => image.series === first.series && image.index === first.index + i))) return urls;
+      }
 
       const params = doc.querySelectorAll("script:not([src])")
-        .map(script => script.text.match(/\bReadParams\s*=\s*\{([^}]+)\}/)?.[1])
+        .map(script => (script.text || script.innerHTML || "").split(/\bReadParams\s*=\s*\{/, 2)[1])
         .find(Boolean);
-      const chapter = params?.match(/\bchapterid\s*:\s*['"](\d+)['"]/)?.[1];
-      const seed = Number(chapter);
-      if (chapter !== String(epId) || !Number.isSafeInteger(seed)) return urls;
-
-      // 还原站点阅读顺序：前 5 张固定，其余按站点算法洗牌。
-      // 站点真实算法在混淆过的 chapterlog.js 里：种子 = chapterid * 689 + 149，
-      // 之后是 Fisher-Yates（乘数 9302、加数 49397、模 233280）。
-      // 旧版本误用了 ((seed % 233280) * 533 + 373) % 233280，种子算错，导致第 6 张起顺序全乱。
-      const order = urls.slice(fixedPages).map((_, index) => index);
-      let state = seed * 689 + 149;
-      for (let i = order.length - 1; i > 0; i--) {
-        state = (state * 9302 + 49397) % 233280;
-        const j = Math.floor(state * (i + 1) / 233280);
-        [order[i], order[j]] = [order[j], order[i]];
+      chapter = params?.match(/(?:^|,)\s*["']?chapterid["']?\s*:\s*["']?(\d+)["']?\s*(?:,|\})/)?.[1];
+      if (!chapter && legacy) return urls;
+      if (chapter !== String(epId) || !Number.isSafeInteger(Number(chapter))) {
+        throw new Error("阅读页章节编号不匹配，请刷新目录后重试");
       }
-      const result = urls.slice();
-      for (const [domIndex, readerIndex] of order.entries()) {
-        result[fixedPages + readerIndex] = urls[fixedPages + domIndex];
-      }
-      return result;
     } finally {
       doc.dispose();
     }
+    const rule = await this.readerRule(path, this.baseUrl + "/read/" + comicId + "/" + epId + ".html");
+    return this.restoreReaderOrder(urls, Number(chapter), rule);
   }
 
   // 单本漫画
@@ -913,7 +1015,7 @@ class BiliManga extends ComicSource {
         "ep",
         this.baseUrl + "/read/" + comicId + "/" + epId + ".html"
       );
-      const images = this.parseChapterImages(body, comicId, epId);
+      const images = await this.parseChapterImages(body, comicId, epId);
       if (images.length === 0) {
         throw "未解析到圖片（可能需要移動端環境，或章節為 VIP）";
       }
