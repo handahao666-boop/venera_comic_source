@@ -50,7 +50,7 @@ https://raw.githubusercontent.com/handahao666-boop/venera_comic_source/main/inde
 | baihehui.js | 百合会 | baihehui | v1.0.0 |
 | baozi.js | 包子漫画 | baozi | v1.2.2 |
 | lizimh.js | 栗子漫画 | lizimh | v1.2.4 |
-| bilimanga.js | 嗶哩漫畫 | bilimanga | v1.2.9 |
+| bilimanga.js | 嗶哩漫畫 | bilimanga | v1.3.1 |
 | ccc.js | CCC追漫台 | ccc | v1.0.1 |
 | comick.js | comick | comick | v1.2.0 |
 | comic_walker.js | カドコミ | comic_walker | v1.0.1 |
@@ -146,6 +146,7 @@ CxC 支持漫画与在线文字小说；文件版小说提供官网入口。首�
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-17 | 哔哩漫画 v1.3.1。修复部分章节打开后整章无图的问题，兼容更多原站图片排序规则写法。[更新日志](docs/哔哩漫画章节图片加载修复_2026-12-17.md) |
 | 2026-12-12 | 哔哩漫画 v1.2.9。修复部分章节从第 6 页起图片错位的问题，按原站阅读页实际引用的脚本还原页序。[更新日志](docs/哔哩漫画章节图片顺序修复_2026-12-12.md) |
 | 2026-12-02 | 哔哩漫画 v1.2.7。解决了漫画图片排序错乱的问题。[更新日志](docs/哔哩漫画图片排序修复_2026-12-02.md) |
 | 2026-11-29 | 拷贝漫画 v1.7.2。发布用户提供的 v1.6.6 实现，更新地址切换至本仓库。更新步骤及回归范围见[发布记录](docs/拷贝漫画1.7.2发布记录_2026-11-29.md)。 |

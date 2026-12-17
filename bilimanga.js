@@ -1,7 +1,7 @@
 /** @type {import('./_venera_.js')} */
 
-// 1.2.9 跟随阅读页实际引用的排序脚本，兼容原站更换脚本文件名后的章节。
-// 原站 5 章共 134 页与网页脚本排出的可见顺序一致，抽查 17 张图片。Venera 客户端实机翻页待验证。
+// 1.3.1 修复阅读页仅返回桌面端提示、整章无图的问题，兼容更多页序脚本写法。
+// 1601/132012、1692/138144 对照请求显式接受 gzip 后分别返回 26、23 张。Windows Venera 1.15.0 已验证翻页、跳页和重开章节，移动端待验证。
 
 /**
  * 嗶哩漫畫 (www.bilimanga.net)
@@ -66,7 +66,7 @@ const IMG_PROXY_TEMPLATE = "";
 class BiliManga extends ComicSource {
   name = "嗶哩漫畫";
   key = "bilimanga";
-  version = "1.2.9";
+  version = "1.3.1";
   minAppVersion = "1.6.0";
   searchQueue = Promise.resolve();
   searchHttpClient = "";
@@ -223,12 +223,24 @@ class BiliManga extends ComicSource {
     registerWebsite: "https://www.bilimanga.net/register.php",
   };
 
+  canSwitchHttpClient() {
+    const appVersion = typeof APP === "undefined" ? "" : String(APP.version || "");
+    const [major, minor, patch] = appVersion.split(".").map(part => parseInt(part, 10));
+    return major > 1 || (major === 1 && (minor > 6 || (minor === 6 && patch >= 3)));
+  }
+
   async fetchBody(label, url) {
     let failure = "";
+    let retryWithDart = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const headers = Object.assign({}, this.pageHeaders(), {"Referer": this.baseUrl + "/"});
-        if (label === "ep") headers["cache-time"] = "no";
+        if (label === "ep") {
+          // 未声明压缩支持时，原站可能返回 HTTP 200 的桌面提示页，里面没有正文图。
+          headers["Accept-Encoding"] = "gzip";
+          headers["cache-time"] = "no";
+          if (retryWithDart && this.canSwitchHttpClient()) headers.http_client = "dart:io";
+        }
         const res = await Network.get(url, headers);
         if (res.status !== 200) {
           if (![403, 408, 429, 500, 502, 503, 504].includes(res.status)) throw {permanent: true, message: "HTTP " + res.status};
@@ -236,7 +248,14 @@ class BiliManga extends ComicSource {
         }
         const body = String(res.body || "");
         if (!body.trim() || /<title[^>]*>\s*(?:Just a moment|Attention Required)/i.test(body)) throw new Error("网站返回验证页或空响应");
-        if (!/<\/html\s*>/i.test(body)) throw new Error("网页传输不完整");
+        if (!/<\/html\s*>/i.test(body)) {
+          retryWithDart = true;
+          throw new Error("网页传输不完整");
+        }
+        if (label === "ep" && /章[節节]不支持桌面[電电][腦脑]端/.test(body) && !/<img\b[^>]*\bimagecontent\b/i.test(body)) {
+          retryWithDart = true;
+          throw new Error("原站仅返回桌面端提示，未提供章节图片");
+        }
         if (label === "home" || label === "categoryComics" || label.startsWith("top-")) this.checkedBookList(body);
         return body;
       } catch (e) {
@@ -690,9 +709,7 @@ class BiliManga extends ComicSource {
 
   async runSearch(keyword, next) {
     let httpClient = this.searchHttpClient;
-    const appVersion = typeof APP === "undefined" ? "" : String(APP.version || "");
-    const [major, minor, patch] = appVersion.split(".").map(part => parseInt(part, 10));
-    const canSwitchClient = major > 1 || (major === 1 && (minor > 6 || (minor === 6 && patch >= 3)));
+    const canSwitchClient = this.canSwitchHttpClient();
     for (let attempt = 0; ; attempt++) {
       const url = this.baseUrl + "/search.html";
       const headers = { ...this.pageHeaders(), Referer: url };
@@ -827,7 +844,7 @@ class BiliManga extends ComicSource {
     const loop = /;for\([^;{}]*;[^;{}]*;([\w$]+)--\)\{([\w$]+)=\(\2\*\(([^()]+)\)\+\(([^()]+)\)\)%\(([^()]+)\);/.exec(loops);
     if (!loop || loop[2] !== init[5]) return null;
     const body = loops.slice(loop.index + loop[0].length);
-    const swap = /^(?:var|let|const)([\w$]+)=Math(?:\.floor|\[[\w$]+\(-?(?:0x[\da-fA-F]+|\d+)\)\])\(([\w$]+)\/\(([^()]+)\)\*\(([\w$]+)\+\(([^()]+)\)\)\),/.exec(body);
+    const swap = /^(?:var|let|const)([\w$]+)=Math(?:\.floor|\[(?:'floor'|"floor"|[\w$]+\(-?(?:0x[\da-fA-F]+|\d+)\))\])\(([\w$]+)\/\(([^()]+)\)\*\(([\w$]+)\+\(([^()]+)\)\)\),/.exec(body);
     if (!swap || swap[2] !== loop[2] || swap[4] !== loop[1]) return null;
     const pair = /^([\w$]+)=([\w$]+)\[([\w$]+)\];\2\[\3\]=\2\[([\w$]+)\][,;]\2\[\4\]=\1;?\}/.exec(body.slice(swap[0].length));
     if (!pair || pair[3] !== loop[1] || pair[4] !== swap[1]) return null;
